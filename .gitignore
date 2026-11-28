@@ -22,3 +22,4 @@ __pycache__/
 .DS_Store
 .nb_backup/
 .claude/
+.DS_Store
