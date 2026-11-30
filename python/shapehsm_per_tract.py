@@ -11,11 +11,14 @@ import healpy as hp
 import scipy.stats as stats
 import os, sys, gc, pickle, argparse
 
+# from mpi4py import MPI
 from multiprocessing import Pool
+from tqdm import tqdm
 
 pdir = os.getenv("PSCRATCH")
 
-output_dir = f"{pdir}/clusters/dp2_massmaps"
+# output_dir = f"{pdir}/clusters/dp2_massmaps"
+output_dir = '/global/cfs/cdirs/lsst/groups/CL/DP2/dp2_massmaps/hsp_maps/shapeHSM'
 
 os.environ['DAF_BUTLER_REPOSITORY_INDEX'] = '/global/cfs/cdirs/lsst/production/gen3/shared/data-repos.yaml'
 butler = Butler('/repo/DP2', collections='dp2')
@@ -92,7 +95,7 @@ def shapeHSM_redseq_cut(catalog):
     return rs_cut
 
 
-def shapeHSM_quality_cuts(catalog, wrong_primary=True):
+def shapeHSM_quality_cuts(catalog, wrong_primary=True, deep=True):
     good_objs = np.ones(len(catalog)).astype(bool)
 
     for flag in FLAG_COLUMNS:
@@ -123,6 +126,13 @@ def shapeHSM_quality_cuts(catalog, wrong_primary=True):
     good_objs &= np.abs(catalog['g_sersicMag_Dered'] - catalog['r_sersicMag_Dered']) < 5
     good_objs &= np.abs(catalog['r_sersicMag_Dered'] - catalog['i_sersicMag_Dered']) < 5
     good_objs &= np.abs(catalog['i_sersicMag_Dered'] - catalog['z_sersicMag_Dered']) < 5
+
+    if deep:
+        good_objs &= (catalog['r_sersicMag_Dered'] < 25.0)
+        good_objs &= (catalog['i_sersicMag_Dered'] < 25.0)
+    else:
+        good_objs &= (catalog['r_sersicMag_Dered'] < 24.0)
+        good_objs &= (catalog['i_sersicMag_Dered'] < 24.0)
 
 
     return good_objs
@@ -181,12 +191,17 @@ def create_hsp(tract_ndx, comp_g, weights, tract_pixs, inner_pixs):
     return N_gals, w, w2, g1, g2
 
 
-def process_tract(tract_ndx, mask=None):
+def process_tract(tract_ndx, mask=None, deep_mag=False):
+    file_format = f'{output_dir}/shapeHSM_v1_{tract_ndx}'
+    if os.path.isfile(f'{file_format}_ngals.hs'):
+        print(f"File already exists... skipping {tract_ndx} for now", flush=True)
+        return None
+
     tract_table = butler.get("object", dataId={"tract": tract_ndx, 
                                                "skymap": 'lsst_cells_v2'},
                          parameters={"columns": all_columns})
     _ = dust_correction(tract_table)
-    all_cuts = shapeHSM_quality_cuts(tract_table, wrong_primary=False)
+    all_cuts = shapeHSM_quality_cuts(tract_table, wrong_primary=False, deep=deep_mag)
     rs_cut = shapeHSM_redseq_cut(tract_table)
 
     clean_hsm = tract_table[all_cuts * rs_cut]
@@ -199,11 +214,11 @@ def process_tract(tract_ndx, mask=None):
 
     N_gals, w, w2, g1, g2 = create_hsp(tract_ndx, comp_g, weights, tract_pixs, inner_pixs)
 
-    N_gals.write(f'{output_dir}/shapeHSM_v0_{tract_ndx}_ngals.hs', clobber=True)
-    w.write(f'{output_dir}/shapeHSM_v0_{tract_ndx}_w.hs', clobber=True)
-    w2.write(f'{output_dir}/shapeHSM_v0_{tract_ndx}_w2.hs', clobber=True)
-    g1.write(f'{output_dir}/shapeHSM_v0_{tract_ndx}_g1.hs', clobber=True)
-    g2.write(f'{output_dir}/shapeHSM_v0_{tract_ndx}_g2.hs', clobber=True)
+    N_gals.write(f'{file_format}_ngals.hs', clobber=True)
+    w.write(f'{file_format}_w.hs', clobber=True)
+    w2.write(f'{file_format}_w2.hs', clobber=True)
+    g1.write(f'{file_format}_g1.hs', clobber=True)
+    g2.write(f'{file_format}_g2.hs', clobber=True)
 
     return None
 
@@ -224,14 +239,21 @@ if __name__ == "__main__":
 
     if field_name == 'WIDE':
         tracts = np.load('./data/tract_list.npy')
+        deep_mag = False
     else:
         tracts = deep_field_tracts[field_name]
+        deep_mag = False
 
     mask = hsp.HealSparseMap.read(f'/global/cfs/cdirs/lsst/utilities/data-registry/lsst_desc_working/user/smau/rubin_dp2_{field_name.lower()}_metadetect_mask_0.2.0.hsp')
+    
+    def parallel_tract(tract):
+       return process_tract(tract, mask, deep_mag) 
+    ntct = len(tracts)
+    for i, tct in enumerate(tqdm(tracts)):
+        process_tract(tct, mask, deep_mag)
+    # for i,tct in enumerate(tracts):
+        # process_tract(tct, mask, deep_mag)
 
-    for tct in tracts:
-        process_tract(tct, mask)
-
-    # TO-DO: Make this actually parallelized with Butler calls...
-    # with Pool(8) as p:
-    #    p.map(process_tract, tracts) 
+    # with Pool(4) as p:
+        # _ = list(tqdm.tqdm(p.imap(parallel_tract, tracts), total=ntct))
+        # p.map(parallel_tract, tracts) 
